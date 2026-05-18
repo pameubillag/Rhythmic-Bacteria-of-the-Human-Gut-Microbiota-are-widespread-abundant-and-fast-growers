@@ -1,0 +1,1668 @@
+---
+title: "Rhythmic bacteria of the human gut microbiota are widespread, abundant, and fast growers"
+author: "P_Ubilla-G"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+
+ library(tidyverse)
+library(coRdon)
+ library(gRodon)
+library(Biostrings)
+ library(ggplot2)
+ library(ggfortify)
+ library(ggpubr)
+library(factoextra)
+library(FactoMineR)
+ library(Matrix)
+library(igraph)
+ library(stringr)
+ library(gtools)
+ library(plyr)
+ library(purrr)
+ library(gridExtra)
+ library(grid)
+ library(cowplot)
+
+set.seed(7891)
+```
+
+
+
+```{r plot abundances and prevalences all bacteria,  fig.width = 10, fig.height = 8}
+
+### Data compiled from Passoli et al 2017 microbiota curated database, filtered to healthy adult human with no antibiotic tratment
+
+stats.all.sp.class2 <- read_csv("/home/pamela/Escritorio/Doctorado/Tesis_II/chap_2data/data/human_gut_dataset_summ.csv")
+
+
+stats.selected <- stats.all.sp.class2 %>% dplyr::rename(Rhythmicity = "Type")
+
+
+plotabrel <- ggplot(stats.selected, aes(x = perc_prev, y = mean_abRel, alpha = I(0.8), fill =Rhythmicity, color = Rhythmicity)) +    geom_point(aes(fill =Rhythmicity), size= 1, show.legend = F) +
+  scale_fill_manual(values= color_mapping)+   scale_color_manual(values= color_mapping)+
+  labs(x="Prevalence (%)", y = "Relative abundance %" ) +
+  theme_classic()+ 
+  theme(axis.text.x = element_text(size = 12), axis.text.y = element_text(hjust = 1, size= 12,), 
+        axis.title.x = element_text(size = 13), axis.title.y = element_text(size = 13), 
+        panel.border = element_rect(color = "black", fill = NA, size = 0.6)  )
+
+```
+
+
+```{r testing by bootstrap if they are more abundant and prevalent than expected by chance}
+
+
+set.seed(7891)
+
+# Extract the rhythmic bacteria
+rhythmic_bacteria <- subset(stats.all.sp.class2, Type == "rhythmic")
+# Remove rows with NA values in mean_abRel
+rhythmic_bacteria <- rhythmic_bacteria[!is.na(rhythmic_bacteria$mean_abRel),]
+
+# Number of rhythmic bacteria
+num_rhythmic_bacteria <- nrow(rhythmic_bacteria)
+
+# Number of permutations
+num_permutations <- 10000  
+
+# Create vectors to store permutation results
+permuted_abrelmeans <- numeric(num_permutations)
+permuted_perc_prev <- numeric(num_permutations)
+ 
+# Perform permutations
+for (i in 1:num_permutations) {
+  # Randomly sample 8 bacteria from the dataframe
+  random_sample <- stats.all.sp.class2[!is.na(stats.all.sp.class2$mean_abRel), ]
+  random_sample <- random_sample[sample(nrow(random_sample), num_rhythmic_bacteria), ]
+  
+  # Calculate mean and percentage of prevalence for the random sample
+  permuted_abrelmeans[i] <- mean(random_sample$mean_abRel)
+  permuted_perc_prev[i] <- mean(random_sample$perc_prev)
+}
+
+# Calculate observed means and percentage of prevalence for rhythmic bacteria
+observed_abrelmeans <- mean(rhythmic_bacteria$mean_abRel, na.rm=T)
+observed_perc_prev <- mean(rhythmic_bacteria$perc_prev, na.rm=T)
+
+# Calculate p-values
+p_value_mean_abrel <- mean(permuted_abrelmeans >= observed_abrelmeans)
+p_value_perc_prev <- mean(permuted_perc_prev >= observed_perc_prev)
+
+# Print the results
+cat("Observed Mean Abundance:", observed_abrelmeans, "\n")
+cat("Observed Percentage of Prevalence:", observed_perc_prev, "\n")
+cat("P-value (Mean Abundance):", p_value_mean_abrel, "\n")
+cat("P-value (Percentage of Prevalence):", p_value_perc_prev, "\n")
+
+perm_abrel <- as.data.frame(permuted_abrelmeans)
+perm_preva <- as.data.frame(permuted_perc_prev)
+
+abundanceplot <- ggplot() + geom_density(aes(perm_abrel$permuted_abrelmeans, ..scaled..), fill = "grey") +
+  theme_classic() + geom_vline(aes(xintercept = observed_abrelmeans), linetype = "dashed", color = "red") +
+  labs(title = paste0("p-value < 0.05 " , sep = ""), 
+       x = "Mean relative abundance (%)", y = "Density")+ theme(panel.background = element_rect(fill = "white", colour = "black", size = 1))
+
+prevaplot <-ggplot() + geom_density(aes(perm_preva$permuted_perc_prev, ..scaled..), fill = "grey") +
+  theme_classic() + geom_vline(aes(xintercept = observed_perc_prev), linetype = "dashed", color = "red") +
+  labs(title = paste0("p-value < 0.05", sep = ""), 
+       x = "Mean prevalence (%)", y = "Density")+ theme(panel.background = element_rect(fill = "white", colour = "black", size = 1))
+
+higherplots <- cowplot::plot_grid(abundanceplot, prevaplot, ncol= 2,
+                   labels =c("A", "B"), label_size = 22,
+                   label_x = c(0.01,0.01))
+
+#  Standardized Effect Size (SES)
+
+SES_abrel <- (observed_abrelmeans - mean(permuted_abrelmeans)) /   sd(permuted_abrelmeans)
+
+SES_prev <- (observed_perc_prev - mean(permuted_perc_prev)) /   sd(permuted_perc_prev)
+
+## confidence interval
+CI_abrel <- quantile(permuted_abrelmeans, probs = c(0.025, 0.975))
+
+CI_prev <- quantile(permuted_perc_prev, probs = c(0.025, 0.975))
+
+# tables
+
+summary_abrel <- c(observed = observed_abrelmeans,
+  null_mean = mean(permuted_abrelmeans),
+  null_sd = sd(permuted_abrelmeans),
+  CI_low = CI_abrel[1],
+  CI_high = CI_abrel[2],
+  SES = SES_abrel,
+  p_value = p_value_mean_abrel)
+
+summary_prev <- c(
+  observed = observed_perc_prev,
+  null_mean = mean(permuted_perc_prev),
+  null_sd = sd(permuted_perc_prev),
+  CI_low = CI_prev[1],
+  CI_high = CI_prev[2],
+  SES = SES_prev,
+  p_value = p_value_perc_prev)
+
+
+
+```
+
+Observed Mean Abundance: 2.276262 
+Observed Percentage of Prevalence: 79.30468 
+P-value (Mean Abundance): 0 
+P-value (Percentage of Prevalence): 0 
+
+The p-values indicate that bacteria classified as rhythmic tend to be
+more prevalent and abundant than the other bacteria.
+
+
+
+
+For these group of bacteria we selected the representative genome and
+downloaded their fasta file using their ftp links in the bash console
+
+ 
+## Doubling time prediction To this fasta
+files we applied the predictGrowth function from the gRodon package
+
+Doubling time all available genome
+
+```{r estimating doubling time 614 bacteria}
+
+parent.folder <- "~/cds_from_genomic"
+#subfolders
+sub.forlders <- list.dirs(parent.folder, recursive = T)
+ncbidir <- grep("ncbi", sub.forlders, value = T)
+
+fnafile <- list.files(ncbidir, ".gz", full.names = T)
+
+genes <- sapply(fnafile, function(x)readDNAStringSet(x))
+
+# now we assign the names on each data
+
+highly_expressed <- lapply(genes, function(x)grepl("ribosomal protein", names(x), ignore.case = T))
+
+predictedGrowth <- mapply(predictGrowth, genes, highly_expressed, temperature = 37)
+
+
+trpredgr <-as.data.frame(t(predictedGrowth))
+predgrow <- rownames_to_column(trpredgr, var= "taxa")
+finalpredict.h <- predgrow %>% unnest()
+
+finalpredict.h$taxa <- str_replace(finalpredict.h$taxa, "/data/cds_from_genomic/", "")
+
+namesfinalpred <- gsub("_cds.*","", finalpredict.h$taxa)
+
+
+finalpredict.h <- cbind(Taxa = namesfinalpred, finalpredict.h) %>% select(-taxa)
+
+
+### some of the species registered at the curated human gut microbiota database have different names in the genome sequences
+
+change <- tibble(oldname = c("Lactobacillus_reuteri", "Clostridium_hiranonis","Bacteroides_dorei", "Bacteroides_plebeius", "Bacteroides_vulgatus", "Clostridium_hiranonis", "Lactobacillus_reuteri", "Eubacterium_eligens", "Ruminococcus_lactaris", "Enterorhabdus_caecimuris", "Bacteroides_massiliensis", "Escherichia_coli"),
+                  newname = c("Limosilactobacillus_reuteri", "Peptacetobacter_hiranonis","Phocaeicola_dorei", "Phocaeicola_plebeius", "Phocaeicola_vulgatus", "Peptacetobacter_hiranonis", "Limosilactobacillus_reuteri", "Eubacterium_eligens_ATCC_27750", "Ruminococcus_lactaris_ATCC_29176", "Adlercreutzia_caecimuris", "Phocaeicola_massiliensis", "Escherichia_coli_str_K-12_substr_MG1655"))
+statsshortname.2 <- stats.all.sp.class2 %>% mutate( Taxa = case_when( Taxa %in% change$oldname ~ change$newname[match(Taxa, change$oldname)],
+      TRUE ~ Taxa)) %>% arrange(Taxa)
+
+final.d.allstats <- right_join(statsshortname.2, finalpredict.h)
+
+## Checking if rhythmic bacteria has significantly faster doubling time (lower value)
+  ## In this case the bacteria over the limit of detection will be changed for the purpose of using them to compare
+
+predicted.many2 <- final.d.allstats %>% mutate(d = ifelse(d > 6, 6, d))
+
+set.seed(7891)
+rhythmic_bacteria_size <- subset(predicted.many2, Rhythmicity== "rhythmic")
+num_rhythmic_bacteria <- nrow(rhythmic_bacteria_size)
+
+# Number of permutations
+num_permutations <- 10000 
+
+# vectors to store permutation results
+permuted_dt.means <- numeric(num_permutations)
+
+# permutations
+for (i in 1:num_permutations) {
+  random_sample <- predicted.many2[!is.na(predicted.many2$d), ]
+  random_sample <- random_sample[sample(nrow(random_sample), num_rhythmic_bacteria), ]
+  
+  permuted_dt.means[i] <- mean(random_sample$d)
+}
+
+observed_dt.mean <- mean(rhythmic_bacteria_size$d, na.rm=T)
+
+# Calculate p-values
+p_value_mean_dt <- mean(permuted_dt.means <= observed_dt.mean) # portion of times when the permuted doubling time is less or equal to the observed
+
+# results
+cat("Observed Mean Doubling time", observed_dt.mean , "\n")
+cat("P-value (Mean doubling time):", p_value_mean_dt, "\n")
+
+perm_dt <- as.data.frame(permuted_dt.means)
+
+dtplotboot <-  ggplot() + geom_density(aes(perm_dt$permuted_dt.means, ..scaled..), fill = "grey") +
+  theme_classic() + geom_vline(aes(xintercept = observed_dt.mean), linetype = "dashed", color = "red") +
+  labs(title = paste0("p-value ", p_value_mean_dt, sep = ""), 
+         x = "Mean doubling time (h)", y = "Density")  + theme(axis.text.y = element_text(size = 12),
+      axis.title.y = element_text(size = 14),
+      panel.background = element_rect(fill = "white", colour = "black", size = 1),
+      axis.text.x = element_text(size = 12),
+       axis.title.x = element_text(size = 14),
+      legend.position="none", 
+      plot.title = element_text(size= 14, hjust = 0.2) )
+
+ 
+ 
+ # stats for table
+# Standardized Effect Size (SES) 
+
+SES_dt <- (observed_dt.mean - mean(permuted_dt.means)) /   sd(permuted_dt.means)
+
+
+CI_dt <- quantile(permuted_dt.means, probs = c(0.025, 0.975))
+
+
+summary_dt <- c(observed = observed_dt.mean,  null_mean = mean(permuted_dt.means),  null_sd = sd(permuted_dt.means),  CI_low = CI_dt[1],
+  CI_high = CI_dt[2],  SES = SES_dt,  p_value = p_value_mean_dt)
+
+
+
+# checking the SD
+  set.seed(7891)
+rhythmic_bacteria <- subset(predicted.many2, Rhythmicity== "rhythmic")
+num_rhythmic_bacteria <- nrow(rhythmic_bacteria)
+num_permutations <- 10000 
+
+permuted_d_sd <- numeric(num_permutations)
+
+# Perform bootstrap for SD
+for (i in 1:num_permutations) {
+    random_sample <-predicted.many2[!is.na(predicted.many2$d), ]
+   random_sample <- random_sample[sample(nrow(random_sample), num_rhythmic_bacteria), ]
+  
+   # Store the SD for each random sample
+   permuted_d_sd[i] <- sd(random_sample$d)
+}
+permuted_d_sd <- as.data.frame(permuted_d_sd)
+
+# Compare the SD of the rhythmic group to the bootstrapped SDs
+observed_d_sd <- sd(rhythmic_bacteria$d, na.rm=T)
+
+# Calculate p-value
+p_value_sd_dt <- mean(permuted_d_sd <= observed_d_sd)
+
+
+cat("Observed SD dt (Rhythmic):", observed_d_sd, "\n")
+cat("P-value (SD dt):", p_value_sd_dt, "\n")
+
+
+dt_sd_boot <- ggplot() + geom_density(aes(permuted_d_sd$permuted_d_sd), fill = "grey") +
+  theme_classic() + geom_vline(aes(xintercept = observed_d_sd), linetype = "dashed", color = "red") +
+  labs(title = paste0("p-value = ", p_value_sd_dt , sep = ""), 
+         x = "SD Mean doubling time", y = "Density")+ theme(panel.background = element_rect(fill = "white", colour = "black", size = 1))
+
+
+
+```
+
+Observed Mean Doubling time 1.035862 
+P-value (Mean doubling time): 0.0553
+
+## Genome properties
+
+The next step was to explore the gene content of these 101 bacteria.
+First we downloaded the Genbank genome files (gbff) to look the total of
+genes in the genomic annotated sequence. As in the previous step we used
+the ftp links and download in the bash console.
+
+## Counting elements
+
+Using the bash console we search in these gbff files for regulatory
+elements. We notice that every element was called "transcriptional"
+followed by either regulator, dual regulator, activator or repressor. No
+other element or protein was called transcriptional in the genomes we
+reviewed, So we used the "transcriptional" term to search for the
+regulatory elements. We also search for the total count of genes and
+coding sequences (CDS) to build up a table.
+
+```{bash genome size and extract genes genome transcriptional regulators count}
+
+output_csv="/genome_sizes_summary_table_selected.csv"
+
+# Function to extract counts
+extract_counts() {
+    genes_count=$(awk '/^ +Genes \(total\) +::/ && !found_genes {gsub(/[^0-9]/, "", $NF); print $NF; found_genes=1}' "$1")
+    cds_count=$(awk '/^ +CDSs \(total\) +::/ && !found_cds {gsub(/[^0-9]/, "", $NF); print $NF; found_cds=1}' "$1")
+    echo "$genes_count,$cds_count"
+}
+
+# Header for the new column
+echo "species_name,regulators,genes,cds,genome_size" > "$output_csv"
+
+# Loop through each folder in uncomp_files
+for folder in /gbff_selected_sp/*; do
+    if [ -d "$folder" ]; then
+        # Get the species name from the folder path
+        species_name=$(basename "$folder")
+
+        # Generate the transcriptional_regulators.txt file in the same folder
+        awk -v IGNORECASE=1 '
+            /transcriptional/ {
+                line = $0
+                while (getline > 0) {
+                    line = line " " $0
+                    if (/"/) break
+                }
+                gsub(/\n/, " ", line)
+                gsub(/ +/, " ", line)
+                print line
+            }
+        ' "$folder/${species_name}.gbff" > "$folder/transcriptional_regulators.txt"
+
+        # Count the number of regulators
+        regulators_count=$(wc -l < "$folder/transcriptional_regulators.txt")
+
+        # Get the genes and CDSs counts from the gbff file using the extract_counts function
+        counts=$(extract_counts "$folder/${species_name}.gbff")
+        IFS=',' read -r genes_count cds_count <<< "$counts"
+
+        
+        # Append the information to the CSV file
+        echo "$species_name,$regulators_count,$genes_count,$cds_count" >> "$output_csv"
+    fi
+done
+## file created genome_sizes_summary_table_juy23.csv
+
+### Now the genome size count from the fna files (downloaded in the same way the gbff)
+echo "species_name,genome_size_(bp)" > genome_size.csv
+
+# Path to the folder containing the FNA files
+fna_folder="/genomic_fna_files"
+
+# Loop through each FNA file in the folder
+for fna_file in "$fna_folder"/*.fna; do
+    # Get the species name from the file name (without extension)
+    species_name=$(basename "$fna_file" .fna)
+
+    # Calculate the genome size using BioPython
+    total_length=$(python3 -c "from Bio import SeqIO; print(sum(len(record.seq) for record in SeqIO.parse('$fna_file', 'fasta')))")
+
+    # Append the species name and genome size to the CSV file
+    echo "$species_name,$total_length" >> /genome_size_all.csv
+done
+
+
+```
+
+The resulting list have the count of each element with exception of 15
+bacteria that have no Genes (total) nor CDSs (total). For that bacteria
+we manually count those elements searching for "CDS" (or protein_id) and
+for the total genes using "gene" in the document searcher.
+```{r genome size bootstrap }
+
+allgenomesizes <- read_csv("/data/genome_size_all.csv")
+allgene.and.reg <- read_csv("/data/genome_sizes_summary_table_all.csv") %>% select(-genome_size)
+
+allgenomedata <- full_join(allgenomesizes, allgene.and.reg)
+
+# Rhythmic and all other bacteria from the previous list
+countsfinaltax <- left_join(predicted.many2, allgenomedata)
+rhythgsize <- countsfinaltax  %>% select(taxa, genome_size_bp,regulators, genes, cds, Rhythmicity)
+
+allgsize.plusrhyt <- full_join(rhythgsize, allgenomedata, by = "taxa") %>%  mutate(genome_size_bp = coalesce(genome_size_bp.x, genome_size_bp.y),
+    regulators = coalesce(regulators.x, regulators.y), genes = coalesce(genes.x, genes.y), cds = coalesce(cds.x, cds.y)) %>%
+  select(-ends_with(".x"), -ends_with(".y")) %>%  distinct(taxa, .keep_all = TRUE)
+
+allgsize.plusrhyt2 <- allgsize.plusrhyt %>% mutate ("Fraction_of_regulatory_genes" =regulators/genes) %>% mutate ("genomesizeMbp" = genome_size_bp/1000000)
+                                                    
+set.seed(7891)
+rhythmic_bacteria_size <- subset(allgsize.plusrhyt2, Rhythmicity== "rhythmic")
+num_rhythmic_bacteria <- nrow(rhythmic_bacteria_size)
+
+# Number of permutations
+num_permutations <- 10000 
+
+# Create vectors to store permutation results
+permuted_gsizemeans <- numeric(num_permutations)
+
+# Perform permutations
+for (i in 1:num_permutations) {
+   random_sample <- allgsize.plusrhyt2[!is.na(allgsize.plusrhyt2$genomesizeMbp), ]
+  random_sample <- random_sample[sample(nrow(random_sample), num_rhythmic_bacteria), ]
+  
+  #  mean for the random sample
+  permuted_gsizemeans[i] <- mean(random_sample$genomesizeMbp)
+}
+
+observed_gsizemean <- mean(rhythmic_bacteria_size$genomesizeMbp, na.rm=T)
+
+# Calculate p-values
+p_value_mean_gsize <- mean(permuted_gsizemeans >= observed_gsizemean)
+
+# Print the results
+cat("Observed Mean Genome Size", observed_gsizemean , "\n")
+cat("P-value (Mean Genome Size):", p_value_mean_gsize, "\n")
+
+perm_gsize <- as.data.frame(permuted_gsizemeans)
+
+gsizebootsplot <- ggplot() + geom_density(aes(perm_gsize$permuted_gsizemeans, ..scaled..), fill = "grey") +
+  theme_classic() + 
+  geom_vline(aes(xintercept = observed_gsizemean), linetype = "dashed", color = "red") +
+  labs(title = paste0("p-value < 0.05", sep = ""), 
+         x = "Mean Genome Size (Mbp)", y = "Density")+  theme(axis.text.y = element_text(size = 12),
+        axis.title.y = element_text(size = 14),
+        panel.background = element_rect(fill = "white", colour = "black", size = 1),
+        axis.text.x = element_text(size = 12),
+        axis.title.x = element_text(size = 14),
+        legend.position="none", 
+        plot.title = element_text(size= 14, hjust = 0.2) )
+
+## stats data for table
+SES_gz <- (observed_gsizemean - mean(permuted_gsizemeans)) /  sd(permuted_gsizemeans)
+
+
+CI_gz <- quantile(permuted_gsizemeans, probs = c(0.025, 0.975))
+
+
+summary_gz <- c(observed = observed_gsizemean,  null_mean = mean(permuted_gsizemeans),  null_sd = sd(permuted_gsizemeans),  CI_low = CI_gz[1],
+  CI_high = CI_gz[2],  SES = SES_gz,  p_value = p_value_mean_gsize)
+
+
+
+####  compare standard deviations 
+set.seed(7891)
+permuted_gsize_sds <- numeric(num_permutations)
+
+#  bootstrap for SD
+for (i in 1:num_permutations) {
+   random_sample <- allgsize.plusrhyt2[!is.na(allgsize.plusrhyt2$genomesizeMbp), ]
+   random_sample <- random_sample[sample(nrow(random_sample), num_rhythmic_bacteria), ]
+
+   permuted_gsize_sds[i] <- sd(random_sample$genomesizeMbp)
+}
+permuted_gz_sd <- as.data.frame(permuted_gsize_sds)
+
+# Compares the SD of the rhythmic group to the bootstrapped SDs
+observed_gsize_sd <- sd(rhythmic_bacteria_size$genomesizeMbp, na.rm=T)
+
+# Calculates p-value
+p_value_sd_gsize <- mean(permuted_gsize_sds >= observed_gsize_sd)
+
+cat("Observed SD Genome Size (Rhythmic):", observed_gsize_sd, "\n")
+cat("P-value (SD Genome Size):", p_value_sd_gsize, "\n")
+
+
+```
+
+Observed Mean Genome Size 4473278 P-value (Mean Genome Size): 0.0083 (probability of the permuted genome size of being higher than the rhythmic genome size)
+
+The genome size is higher than expected by chance!
+
+```{r transcriptional regulators bootstrap , fig.width = 10, fig.height = 8}
+
+## a general plot with taxonomy
+
+taxphylym <- read_csv ("/data/taxonomic_levels.csv") %>% select(Phylum, Family, Taxa ) %>% dplyr::rename(taxa = "Taxa")
+## We merge the data with partial match
+ci_str_detect <- function(x, y){str_detect(x, regex(y, ignore_case = TRUE))} # to match part of the name
+allgsize.plusrhyt3 <- fuzzyjoin::fuzzy_left_join(allgsize.plusrhyt2, taxphylym, by = "taxa" , match_fun = ci_str_detect) %>% select(taxa.x,taxa.y, Phylum, everything()) %>% select(-taxa.y) %>% dplyr::rename(taxa = "taxa.x")
+allgsize.plusrhyt3$Rhythmicity[is.na(allgsize.plusrhyt3$Rhythmicity)] = "non-rhythmic"
+allgsize.plusrhyt3$Rhythmicity <- ifelse(allgsize.plusrhyt3$Rhythmicity != "rhythmic", "non-rhythmic", allgsize.plusrhyt3$Rhythmicity)
+
+#ploting transcriptional regulators by phylum
+
+color_mapping <- c("non-rhythmic" = "grey", "rhythmic" = "red")
+
+plotgztax <- ggplot(allgsize.plusrhyt3,aes(x = genome_size_bp / 1e6,     y = regulators)) +
+  geom_point( data = subset(allgsize.plusrhyt3, Rhythmicity == "non-rhythmic"),    aes(fill = Phylum),    shape = 21,
+    color = "black",    size = 2,    alpha = 0.7,    stroke = 0.3 ) +
+  geom_point( data = subset(allgsize.plusrhyt3,  Rhythmicity == "rhythmic"),
+    aes(fill = Phylum),    shape = 24,    size = 2,    stroke = 0.8,    color = "black"  ) +
+  labs( x = "Genome size (Mbp)",    y = "Regulatory genes count",    fill = "Phylum") +
+  theme_classic() +
+  theme(axis.text.x = element_text(size = 12),
+    axis.text.y = element_text(hjust = 1, size = 12),
+    axis.title.x = element_text(size = 13),
+    axis.title.y = element_text(size = 13),
+    panel.background = element_rect(colour = "black", linewidth = 1.5  ),
+    legend.text = element_text(size = 8, lineheight = 0.8),
+    legend.title = element_text(size = 9),
+    legend.key = element_blank(),
+    legend.key.height = unit(0.3, "cm"),
+    legend.spacing.y = unit(0.1, "cm")  )+
+  guides(  fill = guide_legend(
+    override.aes = list(shape = 21) ))
+
+### plot the proportion of genes and genome size
+
+# two bacteria don't have the data so we delete them to make the linear relationship
+allgsize.plusrhyt3.2 <- allgsize.plusrhyt3 %>% filter(taxa != "Anaeroglobus_geminatus" & taxa != "Rothia_aeria")
+ 
+rsquaredgevsgz <- summary(lm(genes ~ genome_size_bp, data = allgsize.plusrhyt3.2))$r.squared
+
+plotgenec <-ggplot(allgsize.plusrhyt3.2, aes(x =genome_size_bp/1000000, y = genes, alpha = I(0.2), color = Rhythmicity)) +  geom_point(size= 1, show.legend= F)  + 
+  scale_color_manual(values= color_mapping)+
+  labs(x = "Genome size (Mbp)", y ="Gene count" ) +  theme_classic() +
+  theme(axis.text.x = element_text(size = 12), axis.text.y = element_text(hjust = 1, size= 12,), axis.title.x = element_text(size = 13), axis.title.y = element_text(size = 13), panel.background = element_rect(fill = "white", colour = "black", linewidth =1.5))+ geom_smooth(method = "lm", se = FALSE, linetype = "solid", color = "black", size = 0.5) +
+    annotate("text", x = 8, y = 7800, label = paste0("R² = ", round(rsquaredgevsgz, 3)),
+             hjust = 1.5, vjust = 1, size = 5, color = "black")
+
+
+
+
+# regulatory genes bootstrap
+
+set.seed(7891)
+rhythmic_bacteria_size <- subset(allgsize.plusrhyt2, Rhythmicity== "rhythmic")
+num_rhythmic_bacteria <- nrow(rhythmic_bacteria_size)
+num_permutations <- 10000 
+
+# Create vectors to store permutation results
+permuted_regmeans <- numeric(num_permutations)
+
+# Perform permutations
+for (i in 1:num_permutations) {
+  # Randomly sample 8 bacteria from the dataframe
+  random_sample <- allgsize.plusrhyt2[!is.na(allgsize.plusrhyt2$regulators), ]
+  random_sample <- random_sample[sample(nrow(random_sample), num_rhythmic_bacteria), ]
+  
+  # Calculate mean and percentage of prevalence for the random sample
+  permuted_regmeans[i] <- mean(random_sample$regulators)
+}
+
+observed_rmean <- mean(rhythmic_bacteria_size$regulators, na.rm=T)
+
+# Calculate p-values
+p_value_mean_reg <- mean(permuted_regmeans >= observed_rmean)
+
+# Print the results
+cat("Observed Mean Regulatory Genes", observed_rmean , "\n")
+cat("P-value (Mean  Regulatory Genes):", p_value_mean_reg, "\n")
+
+perm_reg <- as.data.frame(permuted_regmeans)
+
+regbootsplot <- ggplot() + geom_density(aes(perm_reg$permuted_regmeans, ..scaled..), fill = "grey") +
+  theme_classic() + geom_vline(aes(xintercept = observed_rmean), linetype = "dashed", color = "red") +
+  labs(title = paste0("p-value = ", p_value_mean_reg, sep = ""), 
+         x = "Mean Count regulatory genes", y = "Density") + theme(axis.text.y = element_text(size = 14),
+        axis.title.y = element_text(size = 14),
+        panel.background = element_rect(fill = "white", colour = "black", size = 1),
+        axis.text.x = element_text(size = 14),
+        axis.title.x = element_text(size = 14),
+        legend.position="none", 
+        plot.title = element_text(size= 14, hjust = 0.2) )
+
+
+# fraction of transcriptional regulators
+
+set.seed(7891)
+rhythmic_bacteria_size <- subset(allgsize.plusrhyt2, Rhythmicity== "rhythmic")
+num_rhythmic_bacteria <- nrow(rhythmic_bacteria_size)
+num_permutations <- 10000 
+
+# Create vectors to store permutation results
+permuted_frregmeans <- numeric(num_permutations)
+
+# Perform permutations
+for (i in 1:num_permutations) {
+  # Randomly sample 8 bacteria from the dataframe
+  random_sample <- allgsize.plusrhyt2[!is.na(allgsize.plusrhyt2$Fraction_of_regulatory_genes), ]
+  random_sample <- random_sample[sample(nrow(random_sample), num_rhythmic_bacteria), ]
+  
+  # Calculate mean and percentage of prevalence for the random sample
+  permuted_frregmeans[i] <- mean(random_sample$Fraction_of_regulatory_genes)
+}
+
+observed_frmean <- mean(rhythmic_bacteria_size$Fraction_of_regulatory_genes, na.rm=T)
+
+# Calculate p-values
+p_value_mean_frreg <- mean(permuted_frregmeans >= observed_frmean)
+
+# Print the results
+cat("Observed Mean Fraction of Regulatory Genes", observed_frmean , "\n")
+cat("P-value (Mean Fraction of Regulatory Genes):", p_value_mean_frreg, "\n")
+
+perm_fr <- as.data.frame(permuted_frregmeans)
+
+fractbootsplot <- ggplot() + geom_density(aes(perm_fr$permuted_frregmeans, ..scaled..), fill = "grey") +
+  theme_classic() + geom_vline(aes(xintercept = observed_frmean), linetype = "dashed", color = "red") +
+  labs(title = paste0("p-value = ", p_value_mean_frreg, sep = ""), 
+         x = "Mean Fraction of Regulatory Genes", y = "Density")+ theme(panel.background = element_rect(fill = "white", colour = "black", size = 1))
+
+
+SES_reg <- (observed_frmean - mean(permuted_frregmeans)) / 
+  sd(permuted_frregmeans)
+
+
+CI_reg <- quantile(permuted_frregmeans, probs = c(0.025, 0.975))
+
+
+summary_reg <- c(observed = observed_frmean,  null_mean = mean(permuted_frregmeans),  null_sd = sd(permuted_frregmeans),  CI_low = CI_reg[1],
+  CI_high = CI_reg[2],  SES = SES_reg,  p_value = p_value_mean_frreg)
+
+summary_reg
+
+
+### now we plot using the taxonomic association 
+
+taxfromdt <- allgsize.plusrhyt3 %>% select(Phylum, Family, Taxa )
+
+allgsize.plusrhyt3.3 <- allgsize.plusrhyt3.2 %>% filter(Family == "Bacteroidaceae" | Family == "Lachnospiraceae")
+
+allgsize.plusrhyt3.4 <- allgsize.plusrhyt3.2 %>% filter(Phylum == "Firmicutes" | Phylum == "Bacteroidetes")
+
+lm_model <- lm(regulators ~ 0 + genomesizeMbp, data = allgsize.plusrhyt3.4)
+plotgzvs2 <-ggplot(allgsize.plusrhyt3.4, aes(x =genes , y = regulators, shape =Rhythmicity, alpha = I(0.7), fill =Phylum)) +    geom_point(aes(fill =Phylum), size= 5)  +  scale_shape_manual(values = shape_mapping )+ geom_smooth(aes(group= Phylum), method = "lm", se = FALSE, linetype = "solid", color = "black") + 
+    labs(x = "Gene count", y ="Regulators count" ) + 
+   theme(axis.text.x = element_text(size = 22, face = "bold"), axis.text.y = element_text(size = 22, face = "bold"), axis.title.x = element_text(size = 26, face = "bold"), axis.title.y = element_text(size = 26, face = "bold"), panel.background = element_rect(fill = "white", colour = "black", linewidth =1.5), panel.grid.major.x = element_blank(), legend.text = element_text(size=4))#, legend.title = element_text(size = 4, face ="bold"))+  
+   guides(alpha= "none", size = "none", shape= "none") # +
+            # geom_abline(intercept = 0, slope = coef(lm_model), color = "red", linetype = "dashed") +
+plotgzvs2
+
+
+lm_models <- by(allgsize.plusrhyt3.4, allgsize.plusrhyt3.4$Phylum, function(subdata) {
+  lm(regulators ~ genes, data = subdata)
+})
+
+# the relationships are different for firmicutes and bacteroidetes the rhythmic bacteria have to be compared inside their groups
+
+### Firmicutes regulators bootstrap
+set.seed(7891)
+rhythmic_bacteria_size.f <- subset(gztrfirm, Rhythmicity== "rhythmic")
+num_rhythmic_bacteria <- nrow(rhythmic_bacteria_size.f)
+num_permutations <- 10000 
+
+# Vectors
+permuted_trmeans.f <- numeric(num_permutations)
+
+# Perform permutations
+for (i in 1:num_permutations) {
+  
+  random_sample <- gztrfirm[!is.na(gztrfirm$Fraction_of_regulatory_genes), ]
+  random_sample <- random_sample[sample(nrow(random_sample), num_rhythmic_bacteria), ]
+   permuted_trmeans.f[i] <- mean(random_sample$Fraction_of_regulatory_genes)
+}
+
+observed_trmean.f <- mean(rhythmic_bacteria_size.f$Fraction_of_regulatory_genes, na.rm=T)
+
+p_value_mean_treg.f <- mean(permuted_trmeans.f >= observed_trmean.f)
+
+cat("Observed Mean Proportion of Transcriptional Regulators", observed_trmean.f , "\n")
+cat("P-value (Mean  prop tr):", p_value_mean_treg.f, "\n")
+
+perm_rt.f <- as.data.frame(permuted_trmeans.f)
+
+
+## Bacteroidetes regulators bootstrap
+set.seed(7891)
+rhythmic_bacteria_size.b <- subset(gztrbact, Rhythmicity== "rhythmic")
+num_rhythmic_bacteria <- nrow(rhythmic_bacteria_size.b)
+num_permutations <- 10000 
+
+# vectors 
+permuted_trmeans.b <- numeric(num_permutations)
+
+# Permutations
+for (i in 1:num_permutations) {
+  
+  random_sample <- gztrbact[!is.na(gztrbact$Fraction_of_regulatory_genes), ]
+  random_sample <- random_sample[sample(nrow(random_sample), num_rhythmic_bacteria), ]
+  permuted_trmeans.b[i] <- mean(random_sample$Fraction_of_regulatory_genes)
+}
+
+observed_trmean.b <- mean(rhythmic_bacteria_size.b$Fraction_of_regulatory_genes, na.rm=T)
+
+#p-values
+p_value_mean_treg.b <- mean(permuted_trmeans.b >= observed_trmean.b)
+
+
+cat("Observed Mean Proportion of Transcriptional Regulators", observed_trmean.b , "\n")
+cat("P-value (Mean  prop tr):", p_value_mean_treg.b, "\n")
+
+perm_rt.b <- as.data.frame(permuted_trmeans.b)
+
+## plots
+rtbootsplot.f <- ggplot() + geom_density(aes(perm_rt.f$permuted_trmeans.f, ..scaled..), fill = "grey") +
+  theme_classic() + geom_vline(aes(xintercept = observed_trmean.f), linetype = "dashed", color = "red") +
+  labs(title = paste0("p-value = ", p_value_mean_treg.f, sep = ""), 
+         x = "Mean Fraction of regulatory genes", y = "Density") + theme(axis.text.y = element_text(size = 12),
+        axis.title.y = element_text(size = 14),
+        panel.background = element_rect(fill = "white", colour = "black", size = 1),
+        axis.text.x = element_text(size = 12),
+        axis.title.x = element_text(size = 14),
+        legend.position="none", 
+        plot.title = element_text(size= 14, hjust = 0.2) )
+
+rtbootsplot.b <- ggplot() + geom_density(aes(perm_rt.b$permuted_trmeans.b, ..scaled..), fill = "grey") +
+  theme_classic() + geom_vline(aes(xintercept = observed_trmean.b), linetype = "dashed", color = "red") +
+  labs(title = paste0("p-value = ", p_value_mean_treg.b, sep = ""), 
+         x = "Mean Fraction of regulatory genes", y = "Density") + theme(axis.text.y = element_text(size = 12),
+        axis.title.y = element_text(size = 14),
+        panel.background = element_rect(fill = "white", colour = "black", size = 1),
+        axis.text.x = element_text(size = 12),
+        axis.title.x = element_text(size = 14),
+        legend.position="none", 
+        plot.title = element_text(size= 14, hjust = 0.2) )
+
+### Results table
+SES_trb <- (observed_trmean.b - mean(permuted_trmeans.b)) / 
+  sd(permuted_trmeans.b)
+
+
+CI_trb <- quantile(permuted_trmeans.b, probs = c(0.025, 0.975))
+
+summary_trb <- c(observed = observed_trmean.b,  null_mean = mean(permuted_trmeans.b),  null_sd = sd(permuted_trmeans.b),  CI_low = CI_trb[1],
+  CI_high = CI_trb[2],  SES = SES_trb,  p_value = p_value_mean_treg.b)
+
+
+SES_trf <- (observed_trmean.f - mean(permuted_trmeans.f)) / sd(permuted_trmeans.f)
+
+
+CI_trf<- quantile(permuted_trmeans.f, probs = c(0.025, 0.975))
+
+summary_trf <- c(observed = observed_trmean.f,  null_mean = mean(permuted_trmeans.f),  null_sd = sd(permuted_trmeans.f),  CI_low = CI_trf[1],
+  CI_high = CI_trf[2],  SES = SES_trf,  p_value = p_value_mean_treg.f)
+
+
+
+#### compare standard deviations 
+## bacteroidetes SD
+set.seed(7891)
+
+rhythmic_bacteria_size.b <- subset(gztrbact, Rhythmicity== "rhythmic")
+num_rhythmic_bacteria <- nrow(rhythmic_bacteria_size.b)
+num_permutations <- 10000 
+
+permuted_trfr_sdsb <- numeric(num_permutations)
+# bootstrap for SD
+for (i in 1:num_permutations) {
+    random_sample <- gztrbact[!is.na(gztrbact$Fraction_of_regulatory_genes), ]
+   random_sample <- random_sample[sample(nrow(random_sample), num_rhythmic_bacteria), ]
+  
+      permuted_trfr_sdsb[i] <- sd(random_sample$Fraction_of_regulatory_genes)
+}
+permuted_tr_sd.b <- as.data.frame(permuted_trfr_sdsb)
+
+# Compare the SD of the rhythmic group to the bootstrapped SDs
+observed_tr_sd.b <- sd(rhythmic_bacteria_size.b$Fraction_of_regulatory_genes, na.rm=T)
+
+# p-value
+p_value_sd_tr.b <- mean(permuted_tr_sd.b <= observed_tr_sd.b)
+
+# results
+cat("Observed SD fraction of TF (Rhythmic) Bacteroidetes:", observed_tr_sd.b, "\n")
+cat("P-value (SD fraction of TF):", p_value_sd_tr.b, "\n")
+
+
+freboot.b <- ggplot() + geom_density(aes(permuted_tr_sd.b$permuted_trfr_sdsb), fill = "grey") +
+  theme_classic() + geom_vline(aes(xintercept = observed_tr_sd.b), linetype = "dashed", color = "red") +
+  labs(title = paste0("p-value = ", p_value_sd_tr.b , sep = ""), 
+         x = "SD Mean fraction of regulatory genes Bacteroidetes", y = "Density")+ theme(panel.background = element_rect(fill = "white", colour = "black", size = 1))
+
+
+######### firmicutes SD
+set.seed(7891)
+rhythmic_bacteria_size.f <- subset(gztrfirm, Rhythmicity== "rhythmic")
+num_rhythmic_bacteria <- nrow(rhythmic_bacteria_size.f)
+num_permutations <- 10000 
+
+permuted_trfr_sdsf <- numeric(num_permutations)
+
+# Perform bootstrap for SD
+for (i in 1:num_permutations) {
+    random_sample <- gztrfirm[!is.na(gztrfirm$Fraction_of_regulatory_genes), ]
+   random_sample <- random_sample[sample(nrow(random_sample), num_rhythmic_bacteria), ]
+   permuted_trfr_sdsf[i] <- sd(random_sample$Fraction_of_regulatory_genes)
+}
+permuted_tr_sd.f <- as.data.frame(permuted_trfr_sdsf)
+
+# Compare the SD of the rhythmic group to the bootstrapped SDs
+observed_tr_sd.f <- sd(rhythmic_bacteria_size.f$Fraction_of_regulatory_genes, na.rm=T)
+
+p_value_sd_tr.f <- mean(permuted_tr_sd.f <= observed_tr_sd.f)
+
+cat("Observed SD fraction of TF (Rhythmic) Firmicutes:", observed_tr_sd.f, "\n")
+cat("P-value (SD fraction of TF):", p_value_sd_tr.f, "\n")
+
+
+freboot.f <- ggplot() + geom_density(aes(permuted_tr_sd.f$permuted_trfr_sdsf), fill = "grey") +
+  theme_classic() + geom_vline(aes(xintercept = observed_tr_sd.f), linetype = "dashed", color = "red") +
+  labs(title = paste0("p-value = ", p_value_sd_tr.f , sep = ""), 
+         x = "SD Mean fraction of regulatory genes Firmicutes", y = "Density")+ theme(panel.background = element_rect(fill = "white", colour = "black", size = 1))
+
+
+
+```
+
+Observed Mean Gene count 3928 P-value (Mean Gene): 0.0193 (probability of the permuted group of having a mean higher than the rhythmic mean gene count)
+
+Observed Mean number Regulatory Genes 115.875 
+P-value (Mean Regulatory Genes): 0.4421
+
+Observed Mean Fraction of Regulatory Genes 0.03165738 
+P-value (Mean Fraction of Regulatory Genes): 0.7713
+
+### Metabolic models reconstruction
+
+Using the gbff files we build the metabolic models using metage2metabo (m2m) package installed in python running this code in the
+bash console using the gbff genome
+
+```{bash m2m run}
+m2m recon -g /data/gbffuncomp614 -o m2m_output_all -c 8
+```
+
+### Metabolic network size
+
+```{python}
+import os 
+import cobra 
+import networkx 
+import igraph 
+import warnings
+import sys
+
+def SBML2NetworkX(model): 
+  graph = networkx.DiGraph() 
+  name_to_index = {}
+# Mapping for node names to indices
+
+    for reaction in model.reactions:
+        for reactant in reaction.reactants:
+            reactant_name = reactant.id
+            if reactant_name not in name_to_index:
+                name_to_index[reactant_name] = reactant_name  
+        
+        for product in reaction.products:
+            product_name = product.id
+            if product_name not in name_to_index:
+                name_to_index[product_name] = product_name 
+        
+        for reactant in reaction.reactants:
+            reactant_name = reactant.id
+            for product in reaction.products:
+                product_name = product.id
+                if (reactant_name[-1:] != 'e') and (product_name[-1:] != 'e'):
+                    source_name = name_to_index[reactant_name]  
+                    target_name = name_to_index[product_name]  
+                    graph.add_edge(source_name, target_name)
+                    if reaction.reversibility:
+                        graph.add_edge(target_name, source_name)
+
+    return graph
+
+input_dir = "/data/m2m_output_selected/sbml"
+output_dir = "/data/m2m_output_selected/sbml/igraph_objects"
+warnings_dir = os.path.join(output_dir, "warnings")
+
+if not os.path.exists(warnings_dir): os.makedirs(warnings_dir)
+
+# Get a list of all SBML files
+
+sbml_files = [file for file in os.listdir(input_dir) if
+file.endswith(".sbml")]
+
+# COBRA generates many warning for these models because they don't have boundaries. Function to write warnings to log file:
+
+def log_warnings(message, category, filename, lineno, file=None,
+line=None): model_name = os.path.splitext(os.path.basename(filename))[0]
+log_file = os.path.join(warnings_dir, f"{model_name}\_warnings_log.txt")
+with open(log_file, 'a') as log: log.write(f"Warning: {message}\n")
+
+# Redirect warnings to a log file for each model
+
+warnings.showwarning = log_warnings
+
+# Create the corresponding GraphML file
+
+for sbml_file in sbml_files: # Redirect warnings to a log file for this
+model warnings.showwarning = log_warnings
+
+    model = cobra.io.read_sbml_model(os.path.join(input_dir, sbml_file))
+
+    # Convert the SBML model to a networkx graph
+    graph = SBML2NetworkX(model)
+
+    # Create an igraph graph directly from the networkx graph without converting node labels
+    gig = igraph.Graph.TupleList(graph.edges, directed=True)
+
+    # Assign node names to the igraph vertices
+    node_names = list(graph.nodes)
+    gig.vs["name"] = node_names
+
+    # Save the igraph object as a GraphML file with the same name as the SBML file
+    output_file = os.path.splitext(sbml_file)[0] + ".graphml"
+    gig.write_graphml(os.path.join(output_dir, output_file))
+
+print("GraphML files have been saved to:", output_dir)
+```
+
+
+```{r load metnet graphml files, message=FALSE}
+listoffiles <- list.files(path = "~/data/igraph_objects", pattern = ".graphml",  recursive = T, full.names = T)
+
+midata <- sapply(listoffiles, function(x)read_graph(x, format= c("graphml")))
+
+# Cleaning the names 
+
+bactnames <- as.data.frame(listoffiles)
+bactnames$listoffiles <- str_replace(bactnames$listoffiles, "/data/igraph_objects/", "")
+bactnames$listoffiles <- str_replace(bactnames$listoffiles, ".graphml", "")
+
+names(midata) <- c(bactnames$listoffiles) # here the names are changed
+
+netw_df <- data.frame(File = character(), Nodes = integer(), stringsAsFactors = FALSE)
+
+# This fills the data frame with file names and node counts
+for (i in seq_along(midata)) {
+  graph <- midata[[i]]
+  nodes_count <- vcount(graph)
+  edges_count <- ecount(graph)
+  netw_df <- rbind(netw_df, data.frame(File = names(midata)[i], Nodes = nodes_count, Edges = edges_count))
+}
+
+metnetdatasbml <-netw_df
+  
+```
+
+
+```{r metabolic network size bootstrap }
+
+# These igraph objects are the metabolic reconstruction of  bacteria from the gut microbiota
+listoffiles2 <- list.files(path = "~/data/igraph_objects", pattern = ".graphml",  recursive = T, full.names = T)
+
+midata2 <- sapply(listoffiles2, function(x)read_graph(x, format= c("graphml")))
+
+# Cleaning the names 
+
+bactnames2 <- as.data.frame(listoffiles2)
+bactnames2$listoffiles2 <- str_replace(bactnames2$listoffiles2, "/data/metmodels_all/igraph_objects/", "")
+bactnames2$listoffiles2 <- str_replace(bactnames2$listoffiles2, ".graphml", "")
+
+names(midata2) <- c(bactnames2$listoffiles2) # here the names are changed
+
+netw_df2 <- data.frame(File = character(), Nodes = integer(), stringsAsFactors = FALSE)
+
+# fill the data frame
+for (i in seq_along(midata2)) {
+  graph <- midata2[[i]]
+  nodes_count <- vcount(graph)
+  edges_count <- ecount(graph)
+  netw_df2 <- rbind(netw_df2, data.frame(File = names(midata2)[i], Nodes = nodes_count, Edges = edges_count))
+}
+
+metnetdatasbml2 <-netw_df2 %>% dplyr::rename(taxa= "File")
+
+
+## now we add the other data
+
+metnetdatasbml2.all <-  metnetdatasbml2 %>% distinct(taxa, .keep_all = TRUE)
+
+## Now add the other data
+
+stats.selected <- full_join(metnetdatasbml2.all, allgsize.plusrhyt3.2) %>% dplyr::rename(Rhythmicity = "Type")
+
+## some names in the metabolic models are different so we need to change them
+change <- tibble(oldname = c("Lactobacillus_reuteri", "Clostridium_hiranonis","Bacteroides_dorei", "Bacteroides_plebeius", "Bacteroides_vulgatus", "Clostridium_hiranonis", "Lactobacillus_reuteri", "Eubacterium_eligens", "Ruminococcus_lactaris", "Enterorhabdus_caecimuris", "Bacteroides_massiliensis", "Escherichia_coli"),
+                  newname = c("Limosilactobacillus_reuteri", "Peptacetobacter_hiranonis","Phocaeicola_dorei", "Phocaeicola_plebeius", "Phocaeicola_vulgatus", "Peptacetobacter_hiranonis", "Limosilactobacillus_reuteri", "Eubacterium_eligens_ATCC_27750", "Ruminococcus_lactaris_ATCC_29176", "Adlercreutzia_caecimuris", "Phocaeicola_massiliensis", "Escherichia_coli_str_K-12_substr_MG1655"))
+statsandsel <- stats.selected %>% mutate( taxa = case_when( taxa %in% change$oldname ~ change$newname[match(taxa, change$oldname)],
+      TRUE ~ taxa)) %>% arrange(taxa)
+
+metnetdatasbml2.all$taxa <- str_replace(metnetdatasbml2.all$taxa, "Ruminococcus_gnavus_ATCC_29149", "Ruminococcus_gnavus")
+
+## Two of the genomes used to reconstruct the metabolic networks were suppressed (march 2024) in NIH due to contamination
+
+metnetdatasbml2.all <- metnetdatasbml2.all %>%  filter(taxa != "Firmicutes_bacterium_CAG_83" & taxa != "Agathobaculum_butyriciproducens")
+
+allandrhyth <- left_join(metnetdatasbml2.all, statsandsel) 
+
+## Bootstrap function
+bootstrmetsize <- function(datanodes){
+  set.seed(7891)
+rhythmic_bacteria <- subset(datanodes, Rhythmicity== "rhythmic")
+num_rhythmic_bacteria <- nrow(rhythmic_bacteria)
+
+# Number of permutations
+num_permutations <- 10000  
+
+# Create vectors to store permutation results
+permuted_means <- numeric(num_permutations)
+
+# Perform permutations
+for (i in 1:num_permutations) {
+  # Randomly sample 8 bacteria from the dataframe
+  random_sample <- datanodes[!is.na(datanodes$Nodes), ]
+  random_sample <- random_sample[sample(nrow(random_sample), num_rhythmic_bacteria), ]
+  
+  # Calculate mean and percentage of prevalence for the random sample
+  permuted_means[i] <- mean(random_sample$Nodes)
+  
+}
+return(permuted_means)
+}
+rhythmic_bacteria <- subset(allandrhyth, Rhythmicity== "rhythmic")
+
+## apply for the three datasets
+
+everyone <- bootstrmetsize(metnetdatasbml2.all)
+
+# Calculate observed mean nodes for rhythmic bacteria
+observed_rhythmic_means <- mean(rhythmic_bacteria$Nodes, na.rm=T)
+
+
+p_value_mean_all <- mean(everyone >= observed_rhythmic_means)
+
+
+## Density plot
+bootplotall <- ggplot() + geom_density(aes(perm_nodes_all$everyone, ..scaled..), fill = "grey") +
+  theme_classic() + geom_vline(aes(xintercept = observed_rhythmic_means), linetype = "dashed", color = "red") +
+  labs(title = paste0("p-value ", p_value_mean_all, sep = ""), 
+       x = "Network size (Mean # nodes)", y = "Density") +theme(axis.text.y = element_text(size = 12),
+      axis.title.y = element_text(size = 14),
+      panel.background = element_rect(fill = "white", colour = "black", size = 1),
+      axis.text.x = element_text(size = 12),
+       axis.title.x = element_text(size = 14),
+      legend.position="none", 
+      plot.title = element_text(size= 14, hjust = 0.5) )
+
+
+#### stats for all nodes
+SES_net <- (observed_rhythmic_means - mean(everyone)) / sd(everyone)
+
+CI_net <- quantile(everyone, probs = c(0.025, 0.975))
+
+summary_net <- c(observed = observed_rhythmic_means,  null_mean = mean(everyone),  null_sd = sd(everyone),  CI_low = CI_net[1],
+  CI_high = CI_net[2],  SES = SES_net,  p_value = p_value_mean_all)
+
+summary_net
+
+## Test groups of most abundant and most prevalent bacteria
+
+# Separated groups most abundant and most prevalent
+
+allabund <- allandrhyth %>% filter( Abundance_rank <= 100 |Rhythmicity== "rhythmic")
+
+allprev <- allandrhyth %>% filter(prevalence_rank <= 100|Rhythmicity== "rhythmic")
+
+mostabund <- bootstrmetsize(allabund)
+mostprev <- bootstrmetsize(allprev)
+
+# Calculate p-values
+p_value_mean_ab <- mean(mostabund >= observed_rhythmic_means)
+p_value_mean_prev <- mean(mostprev >= observed_rhythmic_means)
+
+
+bootplot1 <- ggplot() + geom_density(aes(perm_nodes_ab$mostabund, ..scaled..), fill = "grey") +
+  theme_classic() + geom_vline(aes(xintercept = observed_rhythmic_means), linetype = "dashed", color = "red") +
+  labs(title = paste0("p-value ", p_value_mean_ab, sep = ""), 
+       x = "Network size (Mean # nodes)", y = "Density")+ theme(axis.text.y = element_text(size = 20),
+      axis.title.y = element_text(size = 20),
+      panel.background = element_rect(fill = "white", colour = "black", size = 1),
+      axis.text.x = element_text(size = 18),
+       axis.title.x = element_text(size = 18),
+      legend.position="none", 
+      plot.title = element_text(size= 18, hjust = 0.2) )
+
+bootplot2 <-ggplot() + geom_density(aes(perm_nodes_prev$mostprev, ..scaled..), fill = "grey") +
+  theme_classic() + geom_vline(aes(xintercept = observed_rhythmic_means), linetype = "dashed", color = "red") +
+  labs(title = paste0("p-value ", p_value_mean_prev, sep = ""), 
+       x = "Network size (Mean # nodes)", y = "Density") +theme(axis.text.y = element_text(size = 20),
+      axis.title.y = element_text(size = 20),
+      panel.background = element_rect(fill = "white", colour = "black", size = 1),
+      axis.text.x = element_text(size = 18),
+       axis.title.x = element_text(size = 18),
+      legend.position="none", 
+      plot.title = element_text(size= 18, hjust = 0.5) )
+
+
+### checking the sd
+ set.seed(7891)
+rhythmic_bacteria <- subset(allandrhyth, Rhythmicity== "rhythmic")
+num_rhythmic_bacteria <- nrow(rhythmic_bacteria)
+num_permutations <- 10000 
+
+permuted_ntz_sd <- numeric(num_permutations)
+
+# Perform bootstrap for SD
+for (i in 1:num_permutations) {
+    random_sample <-allandrhyth[!is.na(allandrhyth$Nodes), ]
+   random_sample <- random_sample[sample(nrow(random_sample), num_rhythmic_bacteria), ]
+   permuted_ntz_sd[i] <- sd(random_sample$Nodes)
+}
+permuted_ntz_sd <- as.data.frame(permuted_ntz_sd)
+
+# Compare the SD of the rhythmic group to the bootstrapped SDs
+observed_ntz_sd <- sd(rhythmic_bacteria$Nodes, na.rm=T)
+
+# Calculate p-value
+p_value_sd_ntz <- mean(permuted_ntz_sd <= observed_ntz_sd)
+
+# Print results
+cat("Observed SD network size (Rhythmic):", observed_ntz_sd, "\n")
+cat("P-value (SD network size):", p_value_sd_ntz, "\n")
+
+
+ntz_sd_boot <- ggplot() + geom_density(aes(permuted_ntz_sd$permuted_ntz_sd), fill = "grey") +
+  theme_classic() + geom_vline(aes(xintercept = observed_ntz_sd), linetype = "dashed", color = "red") +
+  labs(title = paste0("p-value = ", p_value_sd_ntz , sep = ""), 
+         x = "SD Mean network size", y = "Density")+ theme(panel.background = element_rect(fill = "white", colour = "black", size = 1))
+
+```
+
+## Metabolic Pathways
+
+First create a new file with all the metabolic pathways
+
+```{bash pathway matrix}
+# Loop through each species folder creating the path_common_names.dat file with pathways name
+
+for folder in
+/data/pgdb/*;do
+
+    if [ -d "$folder" ]; then
+        species_name=$(basename "$folder")
+        dat_file="$folder/pathways.dat"
+        common_names_file="$folder/path_common_names.dat"
+        
+        # Extract and format common names, then save to new file
+        grep "COMMON-NAME - " "$dat_file" | sed 's/COMMON-NAME - //' | sed 's/.*/"&"/' > "$common_names_file"
+        
+        echo "Processed $species_name"
+    fi
+done
+
+## create a list of all the metabolic pathways present in the reference organisms
+
+# search all the "commun names" in pathways.dat files
+
+output_file="/data/all_Commun_names_class.txt"
+
+find /home/pamela/Escritorio/Doctorado/Tesis_II/chap_2data/Selected_bacteria/m2m_output_selected/pgdb -name "pathways.dat" -print0 | while IFS= read -r -d $'0' dat_file; do
+   grep -i "COMMON-NAME" "$dat_file" | sort | uniq >> "$output_file"
+done
+
+# filtering to unique
+
+input_file="/data/all_Commun_names_class.txt"
+
+output_file="/data/unique_Commun_names_class.txt"
+
+sort "$input_file" | uniq > "$output_file"
+
+## Then we create the matrix with 1 or 0 for the presence of the pathway on each organism path_common_name.dat file.
+
+input_common_names_file="/data/unique_Commun_names_class.txt"
+output_matrix_file="/data/pathway_matrix.csv"
+
+# Get a list of all species folders
+
+species_folders=\$(find /data/pgdb -mindepth 1 -maxdepth 1 -type d)
+
+# Initialize header with species names
+
+header="COMMON_NAME" 
+for folder in $species_folders; do
+   species_name=$(basename "$folder")
+   header+=",$species_name" 
+done
+
+# Write header to output file
+
+echo "$header" > "$output_matrix_file"
+
+# Loop through each COMMON-NAME in the input file
+
+while IFS= read -r common_name_line; do
+common_name="${common_name_line#*- }" # Remove "COMMON-NAME - " part  quoted_common_name="\"$common_name""
+\# Enclose in double quotes
+
+    # Initialize row with quoted pathway name
+    row="$quoted_common_name"
+
+    # Loop through each species folder to search in pathways.dat
+    for folder in $species_folders; do
+        species_name=$(basename "$folder")
+        dat_file="$folder/path_common_names.dat"
+        
+        if grep -Fq -i "$quoted_common_name" "$dat_file"; then # Use -F flag for fixed string search
+            row+=",1"
+        else
+            row+=",0"
+        fi
+    done
+
+    # Write row to output file
+    echo "$row" >> "$output_matrix_file"
+
+done  "$input_common_names_file"
+```
+
+Then we process the data in the matrix file to keep the unique combination of pathways
+Next we tested with bootstrap
+
+```{r pathway count metabolic networks all bacteria bootstrap}
+typesfromrec <-read_csv("/data/doubletypesUnique_Combinations_selected.csv")
+
+# This is the matrix of all pathways .
+metabolicpathmatrix.all <- read_csv("/data/pathway_matrix.csv")
+
+row_sums <- as.data.frame(rowSums(metabolicpathmatrix.all[, 2:ncol(metabolicpathmatrix.all)])) # none is 0
+
+metpathwithclass.all <- left_join(metabolicpathmatrix.all, typesfromrec) %>% select(TYPES2, TYPES1, COMMON_NAME, everything())
+
+metpathcommnam.all <- metpathwithclass.all %>% select(-TYPES2, -TYPES1) %>%  dplyr::distinct(COMMON_NAME, .keep_all =T)
+
+## total pathway by species
+allpathwbysp.all <- as.data.frame(colSums(metpathcommnam.all[2:ncol(metpathcommnam.all)])) %>% dplyr::rename (total_pathways = "colSums(metpathcommnam.all[2:ncol(metpathcommnam.all)])")
+
+allpathwbysp.all <-  tibble::rownames_to_column(allpathwbysp.all, "taxa")
+allpathwbysp.all$taxa <- gsub("Ruminococcus_gnavus_ATCC_29149", "Ruminococcus_gnavus", allpathwbysp.all$taxa)## name registered in the models
+
+## filter the two genome suppressed bacteria
+
+allpathwr <- allpathwbysp.all %>%  filter(taxa != "Firmicutes_bacterium_CAG_83" & taxa != "Agathobaculum_butyriciproducens")
+
+
+## Bootstrap to test whether rhythmic bacteria have higher number of metabolic pathways than expected by chance
+
+set.seed(7891)
+
+# Extract the rhythmic bacteria
+rhythmic_bacteria <- subset(allpathwr, Rhythmicity == "rhythmic")
+
+# Number of rhythmic bacteria
+num_rhythmic_bacteria <- nrow(rhythmic_bacteria)
+
+# Number of permutations
+num_permutations <- 10000  
+# vectors to store permutation results
+permuted_meanpathw <- numeric(num_permutations)
+
+# Perform permutations
+for (i in 1:num_permutations) {
+  random_sample <- allpathwr[!is.na(allpathwr$total_pathways), ]
+  random_sample <- random_sample[sample(nrow(random_sample), num_rhythmic_bacteria), ]
+  
+  permuted_meanpathw[i] <- mean(random_sample$total_pathways)
+}
+
+# Observed means 
+observed_meanpathw <- mean(rhythmic_bacteria$total_pathways, na.rm=T)
+# p-values
+p_value_meanpathw <- mean(permuted_meanpathw >= observed_meanpathw)
+
+
+cat("Observed Mean number of pathways:", observed_meanpathw, "\n")
+cat("P-value (Mean number pathways):", p_value_meanpathw, "\n")
+
+perm_meanpathw<- as.data.frame(permuted_meanpathw)
+
+meanpathwboot <-ggplot() + geom_density(aes(perm_meanpathw$permuted_meanpathw, ..scaled..), fill = "grey") +
+  theme_classic() + geom_vline(aes(xintercept = observed_meanpathw), linetype = "dashed", color = "red") +
+  labs(title = paste0("p-value ", p_value_meanpathw, sep = ""), 
+       x = "Mean # pathways", y = "Density") + theme(axis.text.y = element_text(size = 12),
+      axis.title.y = element_text(size = 14),
+      panel.background = element_rect(fill = "white", colour = "black", size = 1),
+      axis.text.x = element_text(size = 12),
+       axis.title.x = element_text(size = 14),
+      legend.position="none", 
+      plot.title = element_text(size= 14, hjust = 0.2))
+
+
+```
+
+The bootstrap of all metabolic models shows that rhythmic bacteria don't
+have more pathways than expected by chance. We test whether that difference could came from the protein annotation.
+
+```{r all proteins and all hypothetical proteins count}
+#proteins
+
+allprot <- read_csv("/data/protein_matrix.csv")
+row_sumprot <- as.data.frame(rowSums(allprot[, 2:ncol(allprot)]))
+
+## how many proteins has each bacteria
+protsum <- as.data.frame(colSums(allprot[2:ncol(allprot)])) %>% dplyr::rename(total_prot = "colSums(allprot[2:ncol(allprot)])")
+
+protsum <-  tibble::rownames_to_column(protsum, "taxa")
+
+change <- tibble(oldname = c("Abiotrophia_sp", "Desulfovibrio_sp", "Eubacterium_sp", "Ruminococcus_gnavus_ATCC_29149", "Paraprevotella_xylaniphila_82A6"),
+                  newname = c("Abiotrophia_sp_HMSC24B09", "Desulfovibrio_sp_An276","Eubacterium_sp_An11","Ruminococcus_gnavus", "Paraprevotella_xylaniphila"))
+
+protsum <- protsum %>% mutate( taxa = case_when( taxa %in% change$oldname ~ change$newname[match(taxa, change$oldname)],
+      TRUE ~ taxa)) %>% arrange(taxa)
+
+## join with the other data
+allprotsum <- full_join(allgsize.plusrhyt3.2, protsum, by = "taxa")
+
+
+## delete the two bacteria with suppressed genome
+
+allprotsum  <- allprotsum  %>%  filter(taxa != "Firmicutes_bacterium_CAG_83" & taxa != "Agathobaculum_butyriciproducens")
+
+plotprotvsgenome <-ggplot(allprotsum, aes(x =genome_size_bp/1000000, y = total_prot, alpha = I(0.6), color = Rhythmicity)) +  geom_point(size= 2, show.legend= F)  + 
+  scale_color_manual(values= color_mapping)+
+  labs(x = "Genome size (Mb)", y ="Total number proteins" ) +
+  theme(axis.text.x = element_text(size = 18), axis.text.y = element_text(hjust = 1, size= 18,), axis.title.x = element_text(size = 20), axis.title.y = element_text(size = 20), panel.background = element_rect(fill = "white", colour = "black", linewidth =1.5), panel.grid.major.x = element_blank(), legend.text = element_blank(), legend.title = element_blank())
+
+
+## Bootstrap
+set.seed(7891)
+rhythmic_bacteria_size <- subset(allprotsum, Rhythmicity== "rhythmic")
+num_rhythmic_bacteria <- nrow(rhythmic_bacteria_size)
+num_permutations <- 10000 
+
+# vectors 
+permuted_protmeans <- numeric(num_permutations)
+
+# permutations
+for (i in 1:num_permutations) {
+  random_sample <- allprotsum[!is.na(allprotsum$total_prot), ]
+  random_sample <- random_sample[sample(nrow(random_sample), num_rhythmic_bacteria), ]
+  
+  permuted_protmeans[i] <- mean(random_sample$total_prot)
+}
+
+observed_protmean <- mean(rhythmic_bacteria_size$total_prot, na.rm=T)
+
+# p-values
+p_value_mean_prot <- mean(permuted_protmeans >= observed_protmean)
+
+cat("Observed Mean protein count", observed_protmean , "\n")
+cat("P-value (Mean protein count):", p_value_mean_prot, "\n")
+
+perm_prot <- as.data.frame(permuted_protmeans)
+
+protcountplot <- ggplot() + geom_density(aes(perm_prot$permuted_protmeans, ..scaled..), fill = "grey") +
+  theme_classic() + geom_vline(aes(xintercept = observed_protmean), linetype = "dashed", color = "red") +
+  labs(title = paste0("p-value = ", p_value_mean_prot, sep = ""), 
+         x = "Mean proteins count", y = "Density") + theme(axis.text.y = element_text(size = 12),
+      axis.title.y = element_text(size = 14),
+      panel.background = element_rect(fill = "white", colour = "black", size = 1),
+      axis.text.x = element_text(size = 12),
+       axis.title.x = element_text(size = 14),
+      legend.position="none", 
+      plot.title = element_text(size= 14, hjust = 0.2) )
+
+
+
+# hypothetical proteins
+## File created with bash code searching for "hypothetical protein" and "uncharacterized protein" in the gbff_file
+
+hypot <- read_csv("/data/unknown_proteins_count.csv") %>% select (species_name, hypothetical_prot) %>% dplyr::rename (taxa = "species_name")
+
+hypot2 <- hypot %>% mutate( taxa = case_when( taxa %in% change$oldname ~ change$newname[match(taxa, change$oldname)], TRUE ~ taxa)) %>% arrange(taxa)
+
+hypot2  <- hypot2  %>%  filter(taxa != "Firmicutes_bacterium_CAG_83" & taxa != "Agathobaculum_butyriciproducens")
+
+
+hypotrhythm <- full_join(allprotsum, hypot2, by = "taxa")
+
+## delete the two bacteria with suppressed genome
+
+hypotrh  <- hypotrhythm  %>%  filter(taxa != "Firmicutes_bacterium_CAG_83" & taxa != "Agathobaculum_butyriciproducens") %>% 
+  select(Phylum, Family, taxa, Rhythmicity, genome_size_bp, genes, regulators, hypothetical_prot, everything())
+
+
+set.seed(7891)
+rhythmic_bacteria_size <- subset(hypotrh, Rhythmicity== "rhythmic")
+num_rhythmic_bacteria <- nrow(rhythmic_bacteria_size)
+num_permutations <- 10000 
+
+# Create vectors to store permutation results
+permuted_hypmeans <- numeric(num_permutations)
+
+# Perform permutations
+for (i in 1:num_permutations) {
+  # Randomly sample 8 bacteria from the dataframe
+  random_sample <- hypotrh[!is.na(hypotrh$hypothetical_prot), ]
+  random_sample <- random_sample[sample(nrow(random_sample), num_rhythmic_bacteria), ]
+  
+  # Calculate mean and percentage of prevalence for the random sample
+  permuted_hypmeans[i] <- mean(random_sample$hypothetical_prot)
+}
+
+observed_hypmean <- mean(rhythmic_bacteria_size$hypothetical_prot, na.rm=T)
+
+# Calculate p-values
+p_value_mean_hyp <- mean(permuted_hypmeans >= observed_hypmean)
+
+# Print the results
+cat("Observed Mean hypothetical protein count", observed_hypmean , "\n")
+cat("P-value (Mean hypothetical protein count):", p_value_mean_hyp, "\n")
+
+perm_hyp <- as.data.frame(permuted_hypmeans)
+
+prothypplot <- ggplot() + geom_density(aes(perm_hyp$permuted_hypmeans, ..scaled..), fill = "grey") +
+  theme_classic() + geom_vline(aes(xintercept = observed_hypmean), linetype = "dashed", color = "red") +
+  labs(title = paste0("p-value < 0.05" , sep = ""), 
+         x = "Mean hypothetical proteins count", y = "Density") + theme(axis.text.y = element_text(size = 12),
+      axis.title.y = element_text(size = 14),
+      panel.background = element_rect(fill = "white", colour = "black", size = 1),
+      axis.text.x = element_text(size = 12),
+       axis.title.x = element_text(size = 14),
+      legend.position="none", 
+      plot.title = element_text(size= 14, hjust = 0.2) )
+
+
+## Results table 
+SES_hyp <- (observed_hypmean - mean(permuted_hypmeans)) / sd(permuted_hypmeans)
+
+
+CI_hyp <- quantile(permuted_hypmeans, probs = c(0.025, 0.975))
+
+
+summary_hyp <- c(observed = observed_hypmean,  null_mean = mean(permuted_hypmeans),  null_sd = sd(permuted_hypmeans),  CI_low = CI_hyp[1],
+  CI_high = CI_hyp[2],  SES = SES_hyp,  p_value = p_value_mean_hyp )
+
+
+### fraction of hypothetical prot
+
+prophyprhythm <- hypotrh%>% mutate(prop_hyprot = hypothetical_prot/total_prot)
+
+set.seed(7891)
+prop_protrhythmic <- subset(prophyprhythm, Rhythmicity== "rhythmic")
+num_rhythmic_bacteria <- nrow(prop_protrhythmic)
+num_permutations <- 10000 
+
+# Vectors
+permuted_prop_hypmeans <- numeric(num_permutations)
+
+# Perform permutations
+for (i in 1:num_permutations) {
+  random_sample <- prophyprhythm[!is.na(prophyprhythm$prop_hyprot), ]
+  random_sample <- random_sample[sample(nrow(random_sample), num_rhythmic_bacteria), ]
+  
+  permuted_prop_hypmeans[i] <- mean(random_sample$prop_hyprot)
+}
+
+observed_prophypmean <- mean(prop_protrhythmic$prop_hyprot, na.rm=T)
+
+#  p-values
+p_value_mean_prhyp <- mean(permuted_prop_hypmeans >= observed_prophypmean)
+
+perm_prhyp <- as.data.frame(permuted_prop_hypmeans)
+
+prhypplot <- ggplot() + geom_density(aes(perm_prhyp$permuted_prop_hypmeans, ..scaled..), fill = "grey") +
+  theme_classic() + geom_vline(aes(xintercept = observed_prophypmean), linetype = "dashed", color = "red") +
+  labs(title = paste0("p-value 0.002" , sep = ""), 
+         x = "Mean fraction hypothetical proteins", y = "Density") + theme(axis.text.y = element_text(size = 12),
+      axis.title.y = element_text(size = 14),
+      panel.background = element_rect(fill = "white", colour = "black", size = 1),
+      axis.text.x = element_text(size = 12),
+       axis.title.x = element_text(size = 14),
+      legend.position="none", 
+      plot.title = element_text(size= 14, hjust = 0.2) )
+
+
+## Results
+SES_prhyp <- (observed_prophypmean - mean(permuted_prop_hypmeans)) /  sd(permuted_prop_hypmeans)
+
+CI_prhyp <- quantile(permuted_prop_hypmeans, probs = c(0.025, 0.975))
+
+summary_prhyp <- c(observed = observed_prophypmean,  null_mean = mean(permuted_prop_hypmeans),  null_sd = sd(permuted_prop_hypmeans),  CI_low = CI_prhyp[1],
+  CI_high = CI_prhyp[2],  SES = SES_prhyp,  p_value = p_value_mean_prhyp )
+
+
+```
+
+
+```{r relationship with abundance and prevalence all}
+## join all the traits calculated
+dt <- final.d.allstats %>% select(Taxa, mean_abRel, prevalencia, perc_prev, Abundance_rank, prevalence_rank, d)  %>% dplyr::rename(taxa = "Taxa")
+
+all_data <- left_join(dt, allgsize.plusrhyt3.2, by= "taxa")
+all_data <- left_join(all_data, metnetsize, by= "taxa")
+all_data <- left_join(all_data, allpathw,by= "taxa")
+
+
+all_data2 <- all_data %>% select(Phylum, taxa, mean_abRel.x, prevalencia, perc_prev.x, genome_size_bp, regulators, d, genes, Nodes, Edges, total_pathways, Abundance_rank, prevalence_rank) %>% dplyr::rename(mean_abRel = "mean_abRel.x")
+
+
+library(ggpmisc)
+linealrelfx <- function(data, equis, ye, labx, laby) {
+    # expressions
+  x_expr <- rlang::enquo(equis)
+  y_expr <- rlang::enquo(ye)
+  
+  # Evaluate inside data
+  df_lm <- data %>%   dplyr::mutate(.x = !!x_expr,  .y = !!y_expr    )
+  
+  # Fit model
+  fit <- lm(.y ~ .x, data = df_lm)
+  sm <- summary(fit)
+  
+  r2 <- sm$r.squared
+  pval <- sm$coefficients[2, 4]
+  
+  label_text <- paste0( "R² = ", round(r2, 3),  "\n", "p = ", signif(pval, 3)  )
+  
+  ggplot(df_lm, aes(x = .x, y = .y)) +
+    geom_point(size = 1, alpha = 0.5) +
+    geom_smooth(method = "lm", se = TRUE, color = "black") +
+    annotate( "text",   x = Inf, y = Inf,
+      label = label_text,
+      hjust = 1.1, vjust = 1.2,   size = 4  ) +
+    labs(x = labx, y = laby) +  theme_classic() +
+    theme(axis.text = element_text(size = 8), panel.border = element_rect(color = "black", fill = NA, linewidth = 0.8))
+}
+
+linealrelgz.ab <- linealrelfx(all_data2, mean_abRel, genome_size_bp/1000000, "Mean relative abundance %", "Genome size (Mbp)")
+linealrelgz.prev <- linealrelfx(all_data2, perc_prev.x, genome_size_bp/1000000, "Prevalence %", "Genome size (Mbp)")
+linealrelreg.ab <- linealrelfx(all_data2, mean_abRel, regulators, "Mean relative abundance %", "Regulators count")
+linealrelreg.prev <- linealrelfx(all_data2, perc_prev.x, regulators, "Prevalence %", "Regulators count")
+linealreldt.ab <- linealrelfx(all_data2, mean_abRel, d, "Mean relative abundance %", "Doubling time (h)")
+linealreldt.prev <- linealrelfx(all_data2, perc_prev.x, d, "Prevalence %", "Doubling time (h)")
+linealrelmnets.ab <- linealrelfx(all_data2, mean_abRel, Nodes, "Mean relative abundance %", "Metabolic network size (nodes)")
+linealrelmnets.prev <- linealrelfx(all_data2, perc_prev.x, Nodes, "Prevalence %", "Metabolic network size (nodes)")
+linealrelptw.ab <- linealrelfx(all_data2, mean_abRel, total_pathways, "Mean relative abundance %", "Metabolic pathways count")
+linealrelptw.prev <- linealrelfx(all_data2, perc_prev.x, total_pathways, "Prevalence%", "Metabolic pathways count")
+
+
+```
+
+
+```{r relationship for 100 prevalence }
+
+#most prevalent bacteria inside the data
+
+all_data2 <- all_data %>% select(Phylum, taxa, mean_abRel.x, prevalencia, perc_prev.x, genome_size_bp, regulators, d, genes, Nodes, Edges, total_pathways, Abundance_rank, prevalence_rank) %>% dplyr::rename(mean_abRel = "mean_abRel.x")
+
+
+all_data3 <- all_data2 %>%  arrange(prevalence_rank) %>% slice_head(n = 100) 
+
+library(ggpmisc)
+linealrelfx <- function(data, equis, ye, labx, laby) {
+  
+  # Capture expressions
+  x_expr <- rlang::enquo(equis)
+  y_expr <- rlang::enquo(ye)
+  
+  # Evaluate inside data
+  df_lm <- data %>%   dplyr::mutate(.x = !!x_expr,  .y = !!y_expr )
+  
+  # Fit model
+  fit <- lm(.y ~ .x, data = df_lm)
+  sm <- summary(fit)
+  
+  r2 <- sm$r.squared
+  pval <- sm$coefficients[2, 4]
+  
+  label_text <- paste0("R² = ", round(r2, 3), "\n", "p = ", signif(pval, 3)  )
+  
+  ggplot(df_lm, aes(x = .x, y = .y)) +
+    geom_point(size = 1, alpha = 0.5) +
+    geom_smooth(method = "lm", se = TRUE, color = "black") +
+    annotate(  "text",  x = Inf, y = Inf,    label = label_text,
+      hjust = 1.1, vjust = 1.2,    size = 4) +
+    labs(x = labx, y = laby) +
+    theme_classic() +
+    theme(axis.text = element_text(size = 8), panel.border = element_rect(color = "black", fill = NA, linewidth = 0.8))
+}
+
+linealrelgz.ab <- linealrelfx(all_data3, mean_abRel, genome_size_bp/1000000, "Mean relative abundance %", "Genome size (Mbp)")
+linealrelgz.prev <- linealrelfx(all_data3, perc_prev.x, genome_size_bp/1000000, "Prevalence %", "Genome size (Mbp)")
+linealrelreg.ab <- linealrelfx(all_data3, mean_abRel, regulators, "Mean relative abundance %", "Regulators count")
+linealrelreg.prev <- linealrelfx(all_data3, perc_prev.x, regulators, "Prevalence %", "Regulators count")
+linealreldt.ab <- linealrelfx(all_data3, mean_abRel, d, "Mean relative abundance %", "Doubling time (h)")
+linealreldt.prev <- linealrelfx(all_data3, perc_prev.x, d, "Prevalence %", "Doubling time (h)")
+linealrelmnets.ab <- linealrelfx(all_data3, mean_abRel, Nodes, "Mean relative abundance %", "Metabolic network size (nodes)")
+linealrelmnets.prev <- linealrelfx(all_data3, perc_prev.x, Nodes, "Prevalence %", "Metabolic network size (nodes)")
+linealrelptw.ab <- linealrelfx(all_data3, mean_abRel, total_pathways, "Mean relative abundance %", "Metabolic pathways count")
+linealrelptw.prev <- linealrelfx(all_data3, perc_prev.x, total_pathways, "Prevalence %", "Metabolic pathways count")
+
+
+
+```
+
+
+```{r relationship with 100 abundance  all}
+## most abundant present in the dataset
+
+all_data2 <- all_data %>% select(Phylum, taxa, mean_abRel.x, prevalencia,perc_prev.x, genome_size_bp, regulators, d, genes, Nodes, Edges, total_pathways, Abundance_rank, prevalence_rank) %>% dplyr::rename(mean_abRel = "mean_abRel.x")
+
+all_data3 <- all_data2 %>%  arrange(Abundance_rank) %>% slice_head(n = 100) 
+
+library(ggpmisc)
+linealrelfx <- function(data, equis, ye, labx, laby) {
+  
+  # expressions
+  x_expr <- rlang::enquo(equis)
+  y_expr <- rlang::enquo(ye)
+  
+  # Evaluate inside data
+  df_lm <- data %>%   dplyr::mutate(.x = !!x_expr,  .y = !!y_expr  )
+  
+  # Fit model
+  fit <- lm(.y ~ .x, data = df_lm)
+  sm <- summary(fit)
+  
+  r2 <- sm$r.squared
+  pval <- sm$coefficients[2, 4]
+  
+  label_text <- paste0("R² = ", round(r2, 3),  "\n", "p = ", signif(pval, 3))
+  
+  ggplot(df_lm, aes(x = .x, y = .y)) +
+    geom_point(size = 1, alpha = 0.5) +
+    geom_smooth(method = "lm", se = TRUE, color = "black") +
+    annotate(   "text",    x = Inf, y = Inf,  label = label_text,    hjust = 1.1, vjust = 1.2,    size = 4) +
+    labs(x = labx, y = laby) +
+    theme_classic() +
+    theme(axis.text = element_text(size = 8), panel.border = element_rect(color = "black", fill = NA, linewidth = 0.8))
+}
+
+linealrelgz.ab <- linealrelfx(all_data3, mean_abRel, genome_size_bp/1000000, "Mean relative abundance %", "Genome size (Mbp)")
+linealrelgz.prev <- linealrelfx(all_data3, perc_prev.x, genome_size_bp/1000000, "Prevalence %", "Genome size (Mbp)")
+linealrelreg.ab <- linealrelfx(all_data3, mean_abRel, regulators, "Mean relative abundance %", "Regulators count")
+linealrelreg.prev <- linealrelfx(all_data3, perc_prev.x, regulators, "Prevalence %", "Regulators count")
+linealreldt.ab <- linealrelfx(all_data3, mean_abRel, d, "Mean relative abundance %", "Doubling time (h)")
+linealreldt.prev <- linealrelfx(all_data3, perc_prev.x, d, "Prevalence %", "Doubling time (h)")
+linealrelmnets.ab <- linealrelfx(all_data3, mean_abRel, Nodes, "Mean relative abundance %", "Metabolic network size (nodes)")
+linealrelmnets.prev <- linealrelfx(all_data3, perc_prev.x, Nodes, "Prevalence %", "Metabolic network size (nodes)")
+linealrelptw.ab <- linealrelfx(all_data3, mean_abRel, total_pathways, "Mean relative abundance %", "Metabolic pathways count")
+linealrelptw.prev <- linealrelfx(all_data3, perc_prev.x, total_pathways, "Prevalence %", "Metabolic pathways count")
+
+
+```
+
